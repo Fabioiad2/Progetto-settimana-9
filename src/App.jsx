@@ -2,7 +2,7 @@ import './App.css'
 import Hero from './components/Hero'
 import Footer from './components/Footer'
 import NavigationBar from './components/NavigationBar'
-import RowGriglia from './components/RowGriglia'
+import MovieCatalog from './components/MovieCatalog'
 
 function App() {
 
@@ -10,7 +10,7 @@ function App() {
     <>
     <NavigationBar/>
     <Hero/>
-    <RowGriglia/>
+    <MovieCatalog/>
     <Footer/>
     </>
   )

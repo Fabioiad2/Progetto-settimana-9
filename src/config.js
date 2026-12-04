@@ -7,4 +7,9 @@ export const authHeaders = ()=>({
     Authorization:  `Bearer ${TOKEN}`
 })
 
-export const omdbapiUrl = `https://www.omdbapi.com/?apikey=${omdbapiToken}&`
+export const omdbSearchUrl = (title) => {
+    const url = new URL('https://www.omdbapi.com/')
+    url.searchParams.set('apikey', omdbapiToken)
+    url.searchParams.set('s', title)
+    return url
+}
