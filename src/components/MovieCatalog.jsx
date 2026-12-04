@@ -1,13 +1,20 @@
-import { Container } from "react-bootstrap"
 import { Component } from "react"
 import { COMMENTS_URL, authHeaders, omdbSearchUrl } from "../config"
 import ModalReview from "./ModalReview"
-import MovieSearchField from "./MovieSearchField"
 import MovieCategory from "./MovieCategory"
+import { FormSelect, Spinner } from "react-bootstrap"
+
+const CATALOG_REQUEST = 'catalog'
+const ALL_COLLECTIONS = 'all'
+const COLLECTIONS = [
+    { title: 'Star Wars', query: 'Star Wars' },
+    { title: 'Harry Potter', query: 'Harry Potter' },
+    { title: 'Il Signore degli Anelli', query: 'Lord of the Rings' },
+]
+
 class MovieCatalog extends Component {
     state = {
        
-        titleQuery: '',
         reviewDraft: {
             comment: '',
             rate: '',
@@ -16,14 +23,28 @@ class MovieCatalog extends Component {
         reviewSubmitError: '',
         reviews: [],
         isReviewModalOpen: false,
-        isLoading: false,
-        starWarsMovies: []
+        pendingRequests: new Map(),
+        selectedCollectionQuery: ALL_COLLECTIONS,
+        collectionsWithMovies: [],
     }
-   
 
-    handleSearchChange = (event) => {
-        this.setState({ titleQuery: event.target.value })
+    catalogRequest = null
+
+    updatePendingRequests = (requestKey, change) => {
+        this.setState(prev => {
+            const pendingRequests = new Map(prev.pendingRequests)
+            const count = (pendingRequests.get(requestKey) ?? 0) + change
+
+            if (count === 0) {
+                pendingRequests.delete(requestKey)
+            } else {
+                pendingRequests.set(requestKey, count)
+            }
+
+            return { pendingRequests }
+        })
     }
+
     handleReviewFieldChange = (event) => {
         const { name, value } = event.target
         this.setState(prev => ({
@@ -36,18 +57,19 @@ class MovieCatalog extends Component {
 
     handleReviewSubmit = async (event) => {
         event.preventDefault()
-        const { reviewDraft, isLoading } = this.state
+        const { reviewDraft, pendingRequests } = this.state
         const { comment, rate, elementId } = reviewDraft
         const rating = Number(rate)
 
-        if (isLoading || !elementId) return
+        if (!elementId || pendingRequests.has(elementId)) return
         if (!comment.trim() || !Number.isInteger(rating) || rating < 1 || rating > 5) {
             this.setState({ reviewSubmitError: 'Inserisci un commento e un voto da 1 a 5.' })
             return
         }
 
+        this.updatePendingRequests(elementId, 1)
+        this.setState({ reviewSubmitError: '' })
         try {
-            this.setState({ isLoading: true, reviewSubmitError: '' })
             const response = await fetch(COMMENTS_URL, {
                 method: 'POST',
                 headers: { ...authHeaders(), 'Content-Type': 'application/json' },
@@ -68,15 +90,13 @@ class MovieCatalog extends Component {
                 ? { reviewSubmitError: 'Impossibile salvare la recensione. Riprova.' }
                 : null)
         } finally {
-            this.setState(prev => prev.reviewDraft.elementId === elementId
-                ? { isLoading: false }
-                : null)
+            this.updatePendingRequests(elementId, -1)
         }
     }
 
     fetchMovieReviews = async (imdbId) => {
+        this.updatePendingRequests(imdbId, 1)
         try {
-            this.setState({ isLoading: true })
             const response = await fetch(`${COMMENTS_URL}${encodeURIComponent(imdbId)}`, {
                 headers: authHeaders(),
             })
@@ -94,14 +114,9 @@ class MovieCatalog extends Component {
                 ? { reviews }
                 : null)
         } catch (err) {
-            console.log(err)
-        }
-        finally {
-
-            this.setState(prev => prev.reviewDraft.elementId === imdbId
-                ? { isLoading: false }
-                : null)
-
+            console.error(err)
+        } finally {
+            this.updatePendingRequests(imdbId, -1)
         }
     }
     setIsReviewModalOpen = (isOpen) => {
@@ -124,9 +139,11 @@ class MovieCatalog extends Component {
   
   
 
-    deleteReview = async ({ _id: reviewId, elementId: imdbId }) => {
-        if (!reviewId) return
+    deleteReview = async ({ _id: reviewId, elementId }) => {
+        const imdbId = elementId || this.state.reviewDraft.elementId
+        if (!reviewId || !imdbId || this.state.pendingRequests.has(imdbId)) return
 
+        this.updatePendingRequests(imdbId, 1)
         try {
             const response = await fetch(`${COMMENTS_URL}${encodeURIComponent(reviewId)}`, {
                 method: 'DELETE',
@@ -142,41 +159,95 @@ class MovieCatalog extends Component {
             }
         } catch (error) {
             console.error(error)
+        } finally {
+            this.updatePendingRequests(imdbId, -1)
         }
     }
 
-    fetchStarWarsMovies = async () => {
+    handleCollectionChange = (event) => {
+        this.setState({ selectedCollectionQuery: event.target.value })
+    }
+
+    fetchCollection = async (collection, signal) => {
         try {
-            const response = await fetch(omdbSearchUrl('Star Wars'))
+            const response = await fetch(omdbSearchUrl(collection.query), { signal })
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`)
             }
 
             const data = await response.json()
-            this.setState({ starWarsMovies: Array.isArray(data.Search) ? data.Search : [] })
+            if (data.Response === 'False' && data.Error !== 'Movie not found!') {
+                throw new Error(data.Error || 'Risposta non valida da OMDb')
+            }
+            return { ...collection, movies: Array.isArray(data.Search) ? data.Search : [] }
         } catch (error) {
-            console.error(error)
+            if (!signal.aborted) {
+                console.error(`Errore nel caricamento di ${collection.title}`, error)
+            }
+            return { ...collection, movies: [], error: 'Impossibile caricare questa categoria.' }
         }
     }
 
-       componentDidMount() {
-        this.fetchStarWarsMovies()
+    fetchCollections = async () => {
+        this.catalogRequest?.abort()
+        const request = new AbortController()
+        this.catalogRequest = request
+        this.updatePendingRequests(CATALOG_REQUEST, 1)
 
+        try {
+            const collectionsWithMovies = await Promise.all(
+                COLLECTIONS.map(collection => this.fetchCollection(collection, request.signal))
+            )
+
+            if (!request.signal.aborted) {
+                this.setState({ collectionsWithMovies })
+            }
+        } finally {
+            this.updatePendingRequests(CATALOG_REQUEST, -1)
+        }
+    }
+
+    componentDidMount() {
+        this.fetchCollections()
+    }
+
+    componentWillUnmount() {
+        this.catalogRequest?.abort()
     }
 
     render() {
         
-        const { reviews, isLoading, isReviewModalOpen, reviewDraft, reviewSubmitError, starWarsMovies, titleQuery } = this.state;
-        const filteredMovies = starWarsMovies.filter((movie) =>
-            movie.Title.toLowerCase().includes(titleQuery.toLowerCase())
+        const { titleQuery } = this.props
+        const {
+            reviews, pendingRequests, isReviewModalOpen, reviewDraft, reviewSubmitError,
+            selectedCollectionQuery, collectionsWithMovies,
+        } = this.state
+        const isCatalogLoading = pendingRequests.has(CATALOG_REQUEST)
+        const isReviewLoading = pendingRequests.has(reviewDraft.elementId)
+        const visibleCollections = collectionsWithMovies.filter(({ query }) => (
+            selectedCollectionQuery === ALL_COLLECTIONS || query === selectedCollectionQuery
+        ))
+        const normalizedTitleQuery = titleQuery.toLowerCase()
+        const matchesTitle = (movie) => (
+            movie.Title.toLowerCase().includes(normalizedTitleQuery)
         )
 
        
-        return <Container>
+        return <main id="catalogo" className="flex-grow-1 px-3 py-3">
+            <div className="d-flex align-items-center flex-wrap gap-3 mb-4">
+                <h1 className="h3 mb-0">Catalogo</h1>
+                <div className="d-flex align-items-center gap-2">
+                    <FormSelect id="catalog-category" size="sm" className="w-auto"
+                        value={selectedCollectionQuery} onChange={this.handleCollectionChange}>
+                        <option value={ALL_COLLECTIONS}>Tutte le categorie</option>
+                        {COLLECTIONS.map(({ title, query }) => <option key={query} value={query}>{title}</option>)}
+                    </FormSelect>
+                </div>
+            </div>
             <ModalReview
                 onReviewDelete={this.deleteReview}
                 reviews={reviews}
-                isLoading={isLoading}
+                isLoading={isReviewLoading}
                 isReviewModalOpen={isReviewModalOpen}
                 onClose={() => this.setIsReviewModalOpen(false)}
                 reviewDraft={reviewDraft}
@@ -184,10 +255,16 @@ class MovieCatalog extends Component {
                 reviewSubmitError={reviewSubmitError}
                 onReviewFieldChange={this.handleReviewFieldChange}
             />
-            <MovieSearchField titleQuery={titleQuery} onSearchChange={this.handleSearchChange} />
-
-            <MovieCategory categoryName='Star Wars' onMovieSelect={this.openReviewModal} reviews={reviews} movies={filteredMovies} />
-        </Container>
+            {isCatalogLoading && <Spinner animation="border" size="sm" role="status" className="mb-3">
+                <span className="visually-hidden">Caricamento film</span>
+            </Spinner>}
+            <div className="d-flex flex-column gap-4">
+                {visibleCollections.map(({ title, query, movies, error }) => (
+                    <MovieCategory key={query} categoryName={title} movies={movies.filter(matchesTitle)}
+                        onMovieSelect={this.openReviewModal} isLoading={isCatalogLoading} error={error} />
+                ))}
+            </div>
+        </main>
     }
 }
 export default MovieCatalog

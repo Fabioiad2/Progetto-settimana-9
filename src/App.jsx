@@ -1,19 +1,29 @@
+import { Component } from 'react'
 import './App.css'
-import Hero from './components/Hero'
 import Footer from './components/Footer'
 import NavigationBar from './components/NavigationBar'
 import MovieCatalog from './components/MovieCatalog'
 
-function App() {
+class App extends Component {
+  state = {
+    titleQuery: '',
+  }
 
-  return (
-    <>
-    <NavigationBar/>
-    <Hero/>
-    <MovieCatalog/>
-    <Footer/>
-    </>
-  )
+  handleSearchChange = (titleQuery) => {
+    this.setState({ titleQuery })
+  }
+
+  render() {
+    const { titleQuery } = this.state
+
+    return (
+      <>
+        <NavigationBar titleQuery={titleQuery} onSearchChange={this.handleSearchChange} />
+        <MovieCatalog titleQuery={titleQuery} />
+        <Footer />
+      </>
+    )
+  }
 }
 
 export default App
